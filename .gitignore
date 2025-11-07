@@ -9,3 +9,6 @@ ENV/
 .env
 *.log
 .DS_Store
+*.db
+*.sqlite
+*.sqlite3

@@ -5,7 +5,7 @@ Telegram bot для сбора анкет
 import logging
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
-import json
+import sqlite3
 import os
 
 # Настройка логирования
@@ -15,12 +15,53 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Токен бота
-BOT_TOKEN = "8321405198:AAFGO6J-XmggRjp2CKi7KiyK4bbbc967CpA"
+# Токен бота из переменных окружения
+BOT_TOKEN = os.getenv('BOT_TOKEN', '8321405198:AAFGO6J-XmggRjp2CKi7KiyK4bbbc967CpA')
 
-# Файлы для хранения данных
-STATE_FILE = "/tmp/bot_states.json"
-FORMS_FILE = "/tmp/bot_forms.json"
+# База данных
+DB_FILE = os.getenv('DB_FILE', 'anketa_bot.db')
+
+def init_db():
+    """Инициализация базы данных"""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+
+    # Таблица для состояний пользователей
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS user_states (
+            chat_id TEXT PRIMARY KEY,
+            step INTEGER,
+            fio TEXT,
+            age TEXT,
+            city TEXT,
+            about TEXT,
+            hobby TEXT,
+            goals TEXT,
+            expectations TEXT,
+            relationship TEXT,
+            photo_file_id TEXT
+        )
+    ''')
+
+    # Таблица для сохраненных анкет
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS forms (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            fio TEXT,
+            age TEXT,
+            city TEXT,
+            about TEXT,
+            hobby TEXT,
+            goals TEXT,
+            expectations TEXT,
+            relationship TEXT,
+            photo_file_id TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+
+    conn.commit()
+    conn.close()
 
 # Вопросы анкеты
 QUESTIONS = {
@@ -37,41 +78,79 @@ QUESTIONS = {
 
 FIELDS = ['fio', 'age', 'city', 'about', 'hobby', 'goals', 'expectations', 'relationship', 'photo_file_id']
 
-def load_states():
-    """Загрузить состояния пользователей"""
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    return {}
+def get_user_state(chat_id):
+    """Получить состояние пользователя из БД"""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM user_states WHERE chat_id = ?', (str(chat_id),))
+    row = cursor.fetchone()
+    conn.close()
 
-def save_states(states):
-    """Сохранить состояния пользователей"""
-    with open(STATE_FILE, 'w', encoding='utf-8') as f:
-        json.dump(states, f, ensure_ascii=False, indent=2)
+    if row:
+        return {
+            'step': row[1],
+            'data': {
+                'fio': row[2] or '',
+                'age': row[3] or '',
+                'city': row[4] or '',
+                'about': row[5] or '',
+                'hobby': row[6] or '',
+                'goals': row[7] or '',
+                'expectations': row[8] or '',
+                'relationship': row[9] or '',
+                'photo_file_id': row[10] or ''
+            }
+        }
+    return None
+
+def save_user_state(chat_id, step, data):
+    """Сохранить состояние пользователя в БД"""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute('''
+        INSERT OR REPLACE INTO user_states
+        (chat_id, step, fio, age, city, about, hobby, goals, expectations, relationship, photo_file_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (
+        str(chat_id), step,
+        data.get('fio', ''), data.get('age', ''), data.get('city', ''),
+        data.get('about', ''), data.get('hobby', ''), data.get('goals', ''),
+        data.get('expectations', ''), data.get('relationship', ''),
+        data.get('photo_file_id', '')
+    ))
+    conn.commit()
+    conn.close()
+
+def delete_user_state(chat_id):
+    """Удалить состояние пользователя из БД"""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM user_states WHERE chat_id = ?', (str(chat_id),))
+    conn.commit()
+    conn.close()
 
 def save_form(form_data):
-    """Сохранить заполненную анкету"""
-    forms = []
-    if os.path.exists(FORMS_FILE):
-        with open(FORMS_FILE, 'r', encoding='utf-8') as f:
-            forms = json.load(f)
-
-    forms.append(form_data)
-
-    with open(FORMS_FILE, 'w', encoding='utf-8') as f:
-        json.dump(forms, f, ensure_ascii=False, indent=2)
+    """Сохранить заполненную анкету в БД"""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute('''
+        INSERT INTO forms (fio, age, city, about, hobby, goals, expectations, relationship, photo_file_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ''', (
+        form_data.get('fio', ''), form_data.get('age', ''), form_data.get('city', ''),
+        form_data.get('about', ''), form_data.get('hobby', ''), form_data.get('goals', ''),
+        form_data.get('expectations', ''), form_data.get('relationship', ''),
+        form_data.get('photo_file_id', '')
+    ))
+    conn.commit()
+    conn.close()
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик команды /start"""
     chat_id = update.effective_chat.id
-    states = load_states()
 
     # Инициализируем состояние пользователя
-    states[str(chat_id)] = {
-        'step': 1,
-        'data': {field: '' for field in FIELDS}
-    }
-    save_states(states)
+    save_user_state(chat_id, 1, {field: '' for field in FIELDS})
 
     await update.message.reply_text(
         f"Привет! 😊 Давай заполним твою анкету.\n{QUESTIONS[1]}"
@@ -79,17 +158,16 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик текстовых сообщений"""
-    chat_id = str(update.effective_chat.id)
-    states = load_states()
+    chat_id = update.effective_chat.id
 
     # Проверяем, есть ли состояние пользователя
-    if chat_id not in states:
+    user_state = get_user_state(chat_id)
+    if not user_state:
         await update.message.reply_text(
             "Пожалуйста, начните с команды /start"
         )
         return
 
-    user_state = states[chat_id]
     step = user_state['step']
 
     # Обрабатываем ответ в зависимости от текущего шага
@@ -104,33 +182,29 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user_state['data'][field] = update.message.text
 
         # Переходим к следующему вопросу
-        user_state['step'] += 1
-        step = user_state['step']
-
-        save_states(states)
+        step += 1
 
         if step <= 9:
+            save_user_state(chat_id, step, user_state['data'])
             await update.message.reply_text(QUESTIONS[step])
         else:
             # Все вопросы заданы
             await update.message.reply_text("Спасибо! Ваша анкета сохранена! ❤️")
             save_form(user_state['data'])
-            del states[chat_id]
-            save_states(states)
+            delete_user_state(chat_id)
 
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Обработчик фотографий"""
-    chat_id = str(update.effective_chat.id)
-    states = load_states()
+    chat_id = update.effective_chat.id
 
     # Проверяем, есть ли состояние пользователя
-    if chat_id not in states:
+    user_state = get_user_state(chat_id)
+    if not user_state:
         await update.message.reply_text(
             "Пожалуйста, начните с команды /start"
         )
         return
 
-    user_state = states[chat_id]
     step = user_state['step']
 
     if step == 9:
@@ -144,8 +218,7 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Спасибо! Ваша анкета сохранена! ❤️")
 
         # Удаляем состояние пользователя
-        del states[chat_id]
-        save_states(states)
+        delete_user_state(chat_id)
     else:
         await update.message.reply_text(
             f"Сначала ответьте на текущий вопрос:\n{QUESTIONS[step]}"
@@ -153,20 +226,20 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def list_forms(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Показать список всех анкет"""
-    if not os.path.exists(FORMS_FILE):
-        await update.message.reply_text("Анкет пока нет.")
-        return
-
-    with open(FORMS_FILE, 'r', encoding='utf-8') as f:
-        forms = json.load(f)
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute('SELECT id, fio, age, city FROM forms ORDER BY created_at DESC')
+    forms = cursor.fetchall()
+    conn.close()
 
     if not forms:
         await update.message.reply_text("Анкет пока нет.")
         return
 
     message = f"📋 Всего анкет: {len(forms)}\n\n"
-    for i, form in enumerate(forms, 1):
-        message += f"{i}. {form.get('fio', 'Без имени')}, {form.get('age', '?')} лет, {form.get('city', '?')}\n"
+    for form in forms:
+        form_id, fio, age, city = form
+        message += f"{form_id}. {fio or 'Без имени'}, {age or '?'} лет, {city or '?'}\n"
 
     message += f"\nДля просмотра анкеты используйте /view <номер>"
     await update.message.reply_text(message)
@@ -178,41 +251,39 @@ async def view_form(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     try:
-        form_number = int(context.args[0]) - 1
+        form_id = int(context.args[0])
     except ValueError:
         await update.message.reply_text("Пожалуйста, укажите номер анкеты (число).")
         return
 
-    if not os.path.exists(FORMS_FILE):
-        await update.message.reply_text("Анкет пока нет.")
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM forms WHERE id = ?', (form_id,))
+    form = cursor.fetchone()
+    conn.close()
+
+    if not form:
+        await update.message.reply_text(f"Анкета #{form_id} не найдена.")
         return
 
-    with open(FORMS_FILE, 'r', encoding='utf-8') as f:
-        forms = json.load(f)
-
-    if form_number < 0 or form_number >= len(forms):
-        await update.message.reply_text(f"Анкета #{form_number + 1} не найдена. Всего анкет: {len(forms)}")
-        return
-
-    form = forms[form_number]
-
-    message = f"📝 Анкета #{form_number + 1}\n\n"
-    message += f"👤 ФИО: {form.get('fio', 'Не указано')}\n"
-    message += f"🎂 Возраст: {form.get('age', 'Не указано')}\n"
-    message += f"🏙 Город: {form.get('city', 'Не указано')}\n"
-    message += f"📖 О себе: {form.get('about', 'Не указано')}\n"
-    message += f"🎨 Хобби: {form.get('hobby', 'Не указано')}\n"
-    message += f"🎯 Цели: {form.get('goals', 'Не указано')}\n"
-    message += f"💭 Ожидания: {form.get('expectations', 'Не указано')}\n"
-    message += f"❤️ Важное: {form.get('relationship', 'Не указано')}\n"
+    # form = (id, fio, age, city, about, hobby, goals, expectations, relationship, photo_file_id, created_at)
+    message = f"📝 Анкета #{form[0]}\n\n"
+    message += f"👤 ФИО: {form[1] or 'Не указано'}\n"
+    message += f"🎂 Возраст: {form[2] or 'Не указано'}\n"
+    message += f"🏙 Город: {form[3] or 'Не указано'}\n"
+    message += f"📖 О себе: {form[4] or 'Не указано'}\n"
+    message += f"🎨 Хобби: {form[5] or 'Не указано'}\n"
+    message += f"🎯 Цели: {form[6] or 'Не указано'}\n"
+    message += f"💭 Ожидания: {form[7] or 'Не указано'}\n"
+    message += f"❤️ Важное: {form[8] or 'Не указано'}\n"
 
     await update.message.reply_text(message)
 
     # Отправляем фото, если есть
-    photo_id = form.get('photo_file_id')
+    photo_id = form[9]
     if photo_id:
         try:
-            await update.message.reply_photo(photo=photo_id, caption=f"Фото анкеты #{form_number + 1}")
+            await update.message.reply_photo(photo=photo_id, caption=f"Фото анкеты #{form[0]}")
         except Exception as e:
             await update.message.reply_text(f"Не удалось загрузить фото: {e}")
 
@@ -230,6 +301,9 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def main():
     """Запуск бота"""
+    # Инициализируем базу данных
+    init_db()
+
     # Создаем приложение
     application = Application.builder().token(BOT_TOKEN).build()
 
